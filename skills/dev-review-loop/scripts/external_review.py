@@ -53,6 +53,8 @@ PROMPT = """/code-review {fixed}
 - 全程只读：不修改、不创建、不删除任何文件，不提交，不暂存，不 stash，不切换分支。工作区里的改动都还没提交，改坏了无法从 git 恢复。
 - 只做静态审查：可以用 git 的只读命令和只读的查看、搜索命令（如 ls、rg、grep、cat）。不要运行类型检查、lint、测试、构建、安装依赖或项目里的任何脚本，这些由开发方负责，而且它们可能写文件。
 - 只看本仓库被跟踪的代码和本次改动。不要去读依赖目录（node_modules、.venv、site-packages 等）和生成产物。
+- 只评本次改动：每条问题必须落在本次新增或修改的行上，或者由本次改动直接造成（例如改动让某处既有注释、文档、调用方变得不对）。改动前就存在的结构、命名、重复、抽象层次不要报，即使你认为它不理想；本次只是按既有写法多加一项的，也不报。读周边代码是为了判断改动对不对，不是为了审周边代码。
+- 只涉及注释、docstring 或文档措辞、不影响程序行为的条目，在条目开头标 `【仅注释/文档】`。
 - 如果你开子代理，把上面这几条约束原样写进每个子代理的任务说明里，子代理看不到这段话。
 - 无人值守：不要向用户提问；信息不足时写明你的假设后继续。
 - 只报告问题，不写肯定性评语；某一类没有问题就写“无”。
@@ -347,18 +349,30 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 5
 
     # --- output location ---------------------------------------------------
+    # One directory per task: <branch>/<fixed point>. Each task records its own
+    # base, so its rounds and decisions.md stay together and start at round 1,
+    # with no manual archiving between tasks.
     if args.out:
         out_dir = Path(args.out).resolve()
     else:
         git_path = Path(git("rev-parse", "--git-path", "dev-review-loop", cwd=repo))
         if not git_path.is_absolute():
             git_path = repo / git_path
-        out_dir = git_path / re.sub(r"[^A-Za-z0-9._-]+", "-", before["branch"] or "detached")
+        branch_dir = re.sub(r"[^A-Za-z0-9._-]+", "-", before["branch"] or "detached")
+        out_dir = git_path / branch_dir / fixed[:12]
     out_dir.mkdir(parents=True, exist_ok=True)
-    round_no = args.round or (len(list(out_dir.glob("round-*.md"))) + 1)
+    # Next number after the highest existing one, not "count + 1": once some
+    # rounds are moved away, a count collides with a report still there and
+    # overwrites it (2026-11-23).
+    taken = [int(m.group(1)) for p in out_dir.glob("round-*.md")
+             if (m := re.fullmatch(r"round-(\d+)\.md", p.name))]
+    round_no = args.round or (max(taken, default=0) + 1)
     stream_path = out_dir / f"round-{round_no}.ndjson"
     err_path = out_dir / f"round-{round_no}.stderr.txt"
     report_path = out_dir / f"round-{round_no}.md"
+    if report_path.exists():
+        eprint(f"{report_path} 已存在，不覆盖。换一个 --round，或不传 --round 让脚本取下一个空号。")
+        return 5
     backup = backup_worktree(repo, out_dir / f"round-{round_no}.backup")
 
     # --- run the reviewer --------------------------------------------------
